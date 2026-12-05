@@ -1,54 +1,50 @@
-# Pulse — Music Visualizer
+# Pulse
 
-A static, no-build music visualizer that runs in any modern browser (including phones) and deploys to GitHub Pages.
+A music visualizer for the browser, built for phones first. Tap play and it streams free music from [Audius](https://audius.co) and visualizes it. No sign-in, mic or uploads needed.
 
-**Styles:** Bars, Radial, Waveform, Particles, Tunnel. Tap the screen (or press → / Space) to switch.
+**Styles:** Bars, Radial, Waveform, Particles, Tunnel. Tap the style name, swipe sideways on the visuals, or press ← / →.
+The colors follow each track's album art.
 
-## Audio sources
+## Sound sources
 
-| Source | Where it works | Use it for |
-|---|---|---|
-| 🎤 Microphone | Phones + desktop | Anything playing out loud: Spotify app, YouTube, a speaker, live music |
-| 🖥️ Tab audio | Desktop Chrome / Edge | YouTube or the Spotify Web Player in another tab (tick **Share tab audio**) |
-| 📁 Audio file | Everywhere | Local MP3/M4A/WAV files |
+Tap the source name in the top-right corner to switch.
 
-**Why not plug straight into Spotify/YouTube?** Neither service lets a website read its raw audio (DRM and cross-origin rules), and Spotify removed its audio-analysis API for new apps. So the visuals react to sound captured by the mic or the tab. Spotify Connect is optional and adds the current track and album-art colors.
+- **Audius** (default): free full-length tracks, browsable by genre or by search. Plays right in the page, so the visuals react to the exact audio.
+- **Microphone**: for Spotify, YouTube or anything else playing nearby. Spotify and YouTube don't let websites read their audio, so this is the way to visualize them.
+- **Browser tab** (desktop Chrome/Edge): pick a YouTube or Spotify Web Player tab and turn on "Share tab audio".
+- **Song on this device**: an MP3, M4A or WAV file.
 
 ## Deploy to GitHub Pages
 
-1. Create a new GitHub repo (for example `music-visualizer`) and upload every file in this folder to the repo root (`.nojekyll` included).
-2. In the repo, go to **Settings → Pages → Build and deployment**. Pick **Deploy from a branch**, choose `main` and `/ (root)`, then click **Save**.
-3. About a minute later the site is live at `https://<your-username>.github.io/music-visualizer/`.
+1. Create a repo (for example `music-visualizer`) and upload everything in this folder to the root, including `.nojekyll` and the `fonts` folder.
+2. In the repo, go to **Settings → Pages**. Choose **Deploy from a branch**, then `main` and `/ (root)`, and save.
+3. About a minute later the site is live at `https://<you>.github.io/music-visualizer/`.
 
-HTTPS is required for mic access, and GitHub Pages provides it.
-
-From the command line:
 ```bash
 cd music-visualizer
-git init && git add . && git commit -m "Pulse visualizer"
+git init && git add . && git commit -m "Pulse"
 git branch -M main
 git remote add origin https://github.com/<you>/music-visualizer.git
 git push -u origin main
 ```
 
-## Optional: Spotify “now playing”
+## Optional: Spotify song names in mic mode
 
-1. Open https://developer.spotify.com/dashboard and choose **Create app**. Select **Web API**.
-2. Under **Redirect URIs**, add your exact Pages URL, including the trailing slash, e.g. `https://<you>.github.io/music-visualizer/`. (The site's Spotify setup panel shows the exact string.)
-3. Copy the **Client ID** into `config.js` (`spotifyClientId: "..."`), or paste it into the setup panel on the site.
-4. Under **User Management**, add the Spotify accounts that will log in.
+When you visualize Spotify through the mic, Pulse can show the song name and use the album's colors.
 
-Development Mode limits, as of 2026: the app owner needs Spotify Premium, and only a few allow-listed users can log in. This is fine for personal use. Login uses PKCE, so there's no client secret and no backend.
+1. Create an app at https://developer.spotify.com/dashboard and choose **Web API**.
+2. Add your exact Pages URL, with the trailing slash, as a Redirect URI. The source panel on the site shows the exact string.
+3. Put the Client ID in `config.js`, or paste it into the source panel.
+4. Add any other Spotify accounts that will use it under **User Management**.
 
-## Tips for phones
+As of 2026, Spotify's Development Mode requires the app owner to have Premium and allows only a few users.
 
-- **iPhone fullscreen:** Safari can't make a web page fullscreen. Tap **Share → Add to Home Screen** and open Pulse from the icon to get a full-screen app.
-- **Best setup:** play music on a speaker or another device, and point your phone's mic at it. If you play music on the same phone, some phones lower the volume or switch output while the mic is in use.
-- Turn **Sensitivity** up for quiet rooms and down for loud ones.
-- The screen stays awake while the visualizer runs, on browsers that support the Wake Lock API.
+## Phone tips
 
-## Files
+- **Full screen on iPhone:** tap Share, then Add to Home Screen, and open Pulse from your home screen.
+- The controls fade while music plays. Tap the visuals to bring them back.
+- Lock-screen play, pause and skip work through the Media Session API.
 
-- `index.html`, `style.css`, `app.js` — the app
-- `config.js` — optional Spotify Client ID
-- `manifest.webmanifest`, icons — the “Add to Home Screen” app
+## Credits
+
+The fonts are Big Shoulders Display and Familjen Grotesk, both under the SIL Open Font License (see `fonts/`). Music comes from independent artists on Audius.

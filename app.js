@@ -1,6 +1,6 @@
 /* Pulse — browser music visualizer
- * Audio sources: microphone, browser-tab capture (desktop), local file.
- * Optional Spotify "now playing" via PKCE (no backend, works on GitHub Pages).
+ * Sources: Audius (free streaming, default), microphone, browser tab (desktop), local file.
+ * Optional Spotify "now playing" (PKCE, no backend) to label mic/tab audio.
  */
 (() => {
   "use strict";
@@ -8,44 +8,26 @@
   const $ = (s) => document.querySelector(s);
   const canvas = $("#viz");
   const ctx = canvas.getContext("2d");
-
-  // ---------- State ----------
-  let audioCtx = null, analyser = null, source = null, stream = null, mediaEl = null;
-  let freq = new Uint8Array(1024), wave = new Uint8Array(2048);
-  let running = false;
-  let W = 0, H = 0, DPR = 1;
-  let sensitivity = 1;
-  const DEFAULT_PALETTE = ["#ff3d7f", "#7a5cff", "#20e3b2"];
-  let palette = DEFAULT_PALETTE.map(hexToRgb);
-  let targetPalette = palette.map((c) => c.slice());
-
-  const audio = { bass: 0, mid: 0, treble: 0, level: 0, beat: false, beatPulse: 0, bassAvg: 0, lastBeat: 0 };
-
-  const MODES = [
-    { name: "Bars", draw: drawBars },
-    { name: "Radial", draw: drawRadial },
-    { name: "Waveform", draw: drawWave },
-    { name: "Particles", draw: drawParticles },
-    { name: "Tunnel", draw: drawTunnel },
-  ];
-  let modeIndex = Number(localStorage.getItem("pulse_mode")) || 0;
-  if (modeIndex >= MODES.length) modeIndex = 0;
+  const body = document.body;
 
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
-  // ---------- Canvas sizing ----------
-  function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    W = window.innerWidth; H = window.innerHeight;
-    canvas.width = Math.floor(W * DPR); canvas.height = Math.floor(H * DPR);
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.fillStyle = "#0a0814"; ctx.fillRect(0, 0, W, H);
-  }
-  window.addEventListener("resize", resize);
-  resize();
+  // ---------- Audio graph ----------
+  // One <audio> element for Audius + files, wired into Web Audio once.
+  const el = new Audio();
+  el.crossOrigin = "anonymous";
+  el.preload = "auto";
+  el.setAttribute("playsinline", "");
+  const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 
-  // ---------- Audio setup ----------
+  let audioCtx = null, analyser = null, elSource = null, streamSource = null, stream = null;
+  let freq = new Uint8Array(1024), wave = new Uint8Array(2048);
+  let mode = "music"; // music | mic | tab | file
+  let toSpeakers = false;
+
   function ensureCtx() {
     if (!audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -55,86 +37,86 @@
       analyser.smoothingTimeConstant = 0.78;
       freq = new Uint8Array(analyser.frequencyBinCount);
       wave = new Uint8Array(analyser.fftSize);
+      elSource = audioCtx.createMediaElementSource(el);
+      elSource.connect(analyser);
+      route(mode === "music" || mode === "file");
     }
-    if (audioCtx.state === "suspended") audioCtx.resume();
+    if (audioCtx.state !== "running") audioCtx.resume();
+  }
+  // Element audio must reach the speakers; mic/tab audio must not (feedback).
+  function route(speakers) {
+    if (!analyser || speakers === toSpeakers) return;
+    toSpeakers = speakers;
+    if (speakers) analyser.connect(audioCtx.destination);
+    else { try { analyser.disconnect(audioCtx.destination); } catch (_) {} }
   }
 
-  function stopSource() {
-    if (source) { try { source.disconnect(); } catch (_) {} source = null; }
-    if (analyser) { try { analyser.disconnect(); } catch (_) {} }
-    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
-    if (mediaEl) { mediaEl.pause(); URL.revokeObjectURL(mediaEl.src); mediaEl = null; }
-  }
-
-  const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-
-  async function useMic() {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser can't access the microphone. The page must be served over HTTPS (GitHub Pages is).");
-    stopSource();
-    stream = await navigator.mediaDevices.getUserMedia({ audio: RAW_AUDIO, video: false });
-    source = audioCtx.createMediaStreamSource(stream);
-    source.connect(analyser);
-    return "Microphone";
-  }
-
-  async function useTab() {
-    if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("Tab audio capture isn't supported here. Use the microphone instead.");
-    stopSource();
-    const s = await navigator.mediaDevices.getDisplayMedia({
-      video: true, audio: RAW_AUDIO, systemAudio: "include", selfBrowserSurface: "exclude", preferCurrentTab: false,
-    });
-    const tracks = s.getAudioTracks();
-    if (!tracks.length) {
-      s.getTracks().forEach((t) => t.stop());
-      throw new Error("No audio was shared. Pick a browser tab and turn on “Share tab audio” in the picker.");
+  // iOS only lets audio start inside a tap. Unlock the element on the first touch.
+  let unlocked = false;
+  window.addEventListener("pointerdown", () => {
+    ensureCtx();
+    if (unlocked) return;
+    unlocked = true;
+    if (!el.src) {
+      el.src = SILENT;
+      el.play().then(() => { if (el.src === SILENT) el.pause(); }).catch(() => {});
     }
-    s.getVideoTracks().forEach((t) => t.stop()); // we only need audio
-    stream = new MediaStream(tracks);
-    tracks[0].addEventListener("ended", () => showStart("Tab sharing stopped."));
-    source = audioCtx.createMediaStreamSource(stream);
-    source.connect(analyser);
-    return "Tab audio";
-  }
+  }, { capture: true });
 
-  async function useFile(file) {
-    stopSource();
-    mediaEl = new Audio();
-    mediaEl.src = URL.createObjectURL(file);
-    mediaEl.crossOrigin = "anonymous";
-    source = audioCtx.createMediaElementSource(mediaEl);
-    source.connect(analyser);
-    analyser.connect(audioCtx.destination); // file must be audible; mic/tab must not (feedback)
-    mediaEl.addEventListener("play", () => ($("#playPause").textContent = "❚❚"));
-    mediaEl.addEventListener("pause", () => ($("#playPause").textContent = "▶"));
-    try { await mediaEl.play(); } catch (_) { $("#playPause").textContent = "▶"; }
-    return file.name;
+  const live = () => !!analyser && ((mode === "music" || mode === "file") ? !el.paused : !!stream);
+
+  // ---------- Canvas ----------
+  let W = 0, H = 0;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.floor(W * dpr); canvas.height = Math.floor(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clear();
   }
+  // On wide screens the title sits bottom-left, so centered visuals move right.
+  function center() { return W >= 900 && W > H * 1.2 ? [W * 0.66, H * 0.44] : [W / 2, H * 0.42]; }
+  function clear() { ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = "#120b18"; ctx.fillRect(0, 0, W, H); }
+  window.addEventListener("resize", resize);
+  resize();
 
   // ---------- Analysis ----------
+  let sensitivity = Number(localStorage.getItem("pulse_sens")) || 1;
+  const audio = { bass: 0, mid: 0, treble: 0, level: 0, beat: false, beatPulse: 0, bassAvg: 0, lastBeat: 0 };
+
   function binFor(hz) {
     const nyquist = (audioCtx?.sampleRate || 48000) / 2;
     return Math.min(freq.length - 1, Math.max(0, Math.round((hz / nyquist) * freq.length)));
   }
   function bandAvg(lo, hi) {
     const a = binFor(lo), b = Math.max(a + 1, binFor(hi));
-    let sum = 0;
-    for (let i = a; i < b; i++) sum += freq[i];
-    return sum / (b - a) / 255;
+    let s = 0; for (let i = a; i < b; i++) s += freq[i];
+    return s / (b - a) / 255;
   }
-
+  // Gentle fake signal so the screen breathes before anything plays.
+  function idleSignal(now) {
+    const t = now / 1000, n = freq.length;
+    const kick = Math.pow(Math.max(0, Math.sin(t * Math.PI * 1.0)), 12);
+    for (let i = 0; i < n; i++) {
+      const x = i / n;
+      const v = (0.55 * Math.pow(1 - x, 2.2) + 0.08) * (0.75 + 0.25 * Math.sin(t * 1.3 + i * 0.045)) + kick * 0.35 * Math.pow(1 - x, 8);
+      freq[i] = Math.min(255, v * 210);
+    }
+    for (let i = 0; i < wave.length; i++) {
+      wave[i] = 128 + 18 * Math.sin(i * 0.02 + t * 2) * Math.sin(t * 0.7) + 8 * Math.sin(i * 0.09 - t * 3);
+    }
+  }
   function analyze(now) {
-    analyser.getByteFrequencyData(freq);
-    analyser.getByteTimeDomainData(wave);
-    const k = sensitivity;
+    if (live()) { analyser.getByteFrequencyData(freq); analyser.getByteTimeDomainData(wave); }
+    else idleSignal(now);
+    const k = live() ? sensitivity : 1;
     const bass = Math.min(1, bandAvg(25, 160) * k);
     const mid = Math.min(1, bandAvg(160, 2000) * k * 1.3);
     const treble = Math.min(1, bandAvg(2000, 10000) * k * 2);
     audio.bass += (bass - audio.bass) * 0.5;
     audio.mid += (mid - audio.mid) * 0.4;
     audio.treble += (treble - audio.treble) * 0.4;
-    audio.level = Math.min(1, (audio.bass * 0.5 + audio.mid * 0.35 + audio.treble * 0.15));
-
-    // Simple onset detection on the bass band.
+    audio.level = Math.min(1, audio.bass * 0.5 + audio.mid * 0.35 + audio.treble * 0.15);
     audio.bassAvg = audio.bassAvg * 0.94 + bass * 0.06;
     audio.beat = false;
     if (bass > audio.bassAvg * 1.25 && bass > 0.28 && now - audio.lastBeat > 230) {
@@ -142,419 +124,37 @@
     }
     audio.beatPulse *= 0.9;
   }
-
-  // Log-spaced spectrum, n values in 0..1
   function spectrum(n, lo = 35, hi = 14000) {
-    const out = new Float32Array(n);
-    const llo = Math.log(lo), lhi = Math.log(hi);
+    const out = new Float32Array(n), llo = Math.log(lo), lhi = Math.log(hi);
+    const k = live() ? sensitivity : 1;
     for (let i = 0; i < n; i++) {
-      const f0 = Math.exp(llo + ((lhi - llo) * i) / n);
-      const f1 = Math.exp(llo + ((lhi - llo) * (i + 1)) / n);
-      const a = binFor(f0), b = Math.max(a + 1, binFor(f1));
-      let m = 0;
-      for (let j = a; j < b; j++) m = Math.max(m, freq[j]);
-      // treble tilt so high bands aren't flat
-      const tilt = 1 + (i / n) * 0.6;
-      out[i] = Math.min(1, Math.pow((m / 255) * sensitivity * tilt, 1.6));
+      const a = binFor(Math.exp(llo + ((lhi - llo) * i) / n));
+      const b = Math.max(a + 1, binFor(Math.exp(llo + ((lhi - llo) * (i + 1)) / n)));
+      let m = 0; for (let j = a; j < b; j++) m = Math.max(m, freq[j]);
+      out[i] = Math.min(1, Math.pow((m / 255) * k * (1 + (i / n) * 0.6), 1.6));
     }
     return out;
   }
 
-  // ---------- Color helpers ----------
+  // ---------- Color ----------
+  const DEFAULT_PALETTE = ["#ff4f8b", "#7a5cff", "#20e3b2"].map(hexToRgb);
+  let palette = DEFAULT_PALETTE.map((c) => c.slice());
+  let targetPalette = DEFAULT_PALETTE.map((c) => c.slice());
   function hexToRgb(h) { h = h.replace("#", ""); return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); }
   function rgba(c, a = 1) { return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`; }
   function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
-  function paletteAt(t) { // t in 0..1 across the 3 palette colors
+  function paletteAt(t) {
     t = Math.max(0, Math.min(1, t)) * 2;
     return t < 1 ? mix(palette[0], palette[1], t) : mix(palette[1], palette[2], t - 1);
   }
   function stepPalette() {
-    for (let i = 0; i < 3; i++) palette[i] = mix(palette[i], targetPalette[i], 0.03);
-    const root = document.documentElement.style;
-    root.setProperty("--c1", rgba(palette[0])); root.setProperty("--c2", rgba(palette[1])); root.setProperty("--c3", rgba(palette[2]));
+    for (let i = 0; i < 3; i++) palette[i] = mix(palette[i], targetPalette[i], 0.04);
+    document.documentElement.style.setProperty("--accent", rgba(palette[0]));
   }
+  function fade(a) { ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = `rgba(18,11,24,${a})`; ctx.fillRect(0, 0, W, H); }
 
-  function fade(alpha) {
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = `rgba(10,8,20,${alpha})`;
-    ctx.fillRect(0, 0, W, H);
-  }
-
-  // ---------- Visual modes ----------
-  function drawBars() {
-    fade(0.35);
-    const n = W < 600 ? 48 : 96;
-    const s = spectrum(n);
-    const gap = 2, bw = (W - gap * (n + 1)) / n;
-    const base = H * 0.72, maxH = H * 0.6;
-    ctx.globalCompositeOperation = "lighter";
-    for (let i = 0; i < n; i++) {
-      const h = Math.max(2, s[i] * maxH * (1 + audio.beatPulse * 0.15));
-      const x = gap + i * (bw + gap);
-      const c = paletteAt(i / (n - 1));
-      const g = ctx.createLinearGradient(0, base - h, 0, base);
-      g.addColorStop(0, rgba(c, 0.95)); g.addColorStop(1, rgba(c, 0.25));
-      ctx.fillStyle = g;
-      roundRect(x, base - h, bw, h, Math.min(bw / 2, 6));
-      // reflection
-      ctx.fillStyle = rgba(c, 0.12);
-      roundRect(x, base + 4, bw, h * 0.35, Math.min(bw / 2, 6));
-    }
-    ctx.globalCompositeOperation = "source-over";
-  }
-
-  let radialRot = 0;
-  function drawRadial() {
-    fade(0.22);
-    const n = 128, s = spectrum(n / 2, 40, 12000);
-    const cx = W / 2, cy = H / 2, R = Math.min(W, H) * (0.18 + audio.bass * 0.08 + audio.beatPulse * 0.03);
-    const L = Math.min(W, H) * 0.3;
-    radialRot += 0.002 + audio.mid * 0.01;
-    ctx.globalCompositeOperation = "lighter";
-    ctx.lineCap = "round";
-    ctx.lineWidth = Math.max(2, (2 * Math.PI * R) / n * 0.55);
-    for (let i = 0; i < n; i++) {
-      const v = s[i < n / 2 ? i : n - 1 - i]; // mirror for symmetry
-      const a = radialRot + (i / n) * Math.PI * 2;
-      const c = paletteAt(i < n / 2 ? (i / (n / 2)) : (n - i) / (n / 2));
-      ctx.strokeStyle = rgba(c, 0.9);
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
-      ctx.lineTo(cx + Math.cos(a) * (R + 4 + v * L), cy + Math.sin(a) * (R + 4 + v * L));
-      ctx.stroke();
-    }
-    // core glow
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.95);
-    g.addColorStop(0, rgba(palette[1], 0.25 + audio.beatPulse * 0.4));
-    g.addColorStop(1, rgba(palette[1], 0));
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(cx, cy, R * 0.95, 0, Math.PI * 2); ctx.fill();
-    ctx.globalCompositeOperation = "source-over";
-  }
-
-  function drawWave() {
-    fade(0.18);
-    const layers = 3, cy = H / 2, amp = H * 0.38;
-    ctx.globalCompositeOperation = "lighter";
-    for (let l = 0; l < layers; l++) {
-      const c = palette[l];
-      ctx.strokeStyle = rgba(c, 0.85 - l * 0.2);
-      ctx.lineWidth = 3 - l * 0.7 + audio.beatPulse * 3;
-      ctx.shadowColor = rgba(c, 1); ctx.shadowBlur = 12;
-      ctx.beginPath();
-      const step = Math.max(1, Math.floor(wave.length / W));
-      const offset = l * 40;
-      for (let x = 0, i = 0; x <= W; x += 2, i += step * 2) {
-        const v = (wave[(i + offset) % wave.length] - 128) / 128;
-        const y = cy + v * amp * sensitivity * (1 - l * 0.22) + (l - 1) * audio.bass * 30;
-        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.shadowBlur = 0;
-    ctx.globalCompositeOperation = "source-over";
-  }
-
-  const particles = [];
-  function drawParticles() {
-    fade(0.2);
-    const cx = W / 2, cy = H / 2, maxN = isMobile ? 350 : 800;
-    const spawn = Math.floor(2 + audio.level * 6 + (audio.beat ? 60 : 0));
-    for (let i = 0; i < spawn && particles.length < maxN; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const sp = 0.5 + Math.random() * 2 + audio.bass * 6 + (audio.beat ? 4 : 0);
-      particles.push({ x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, c: Math.random(), r: 1 + Math.random() * 2.5 });
-    }
-    ctx.globalCompositeOperation = "lighter";
-    const boost = 1 + audio.mid * 1.5;
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const p = particles[i];
-      p.x += p.vx * boost; p.y += p.vy * boost; p.life -= 0.008 + audio.treble * 0.01;
-      if (p.life <= 0 || p.x < -20 || p.x > W + 20 || p.y < -20 || p.y > H + 20) { particles.splice(i, 1); continue; }
-      ctx.fillStyle = rgba(paletteAt(p.c), p.life);
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (1 + audio.beatPulse), 0, Math.PI * 2); ctx.fill();
-    }
-    const R = Math.min(W, H) * (0.05 + audio.bass * 0.1);
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 3);
-    g.addColorStop(0, rgba(palette[0], 0.9)); g.addColorStop(0.3, rgba(palette[1], 0.35)); g.addColorStop(1, rgba(palette[2], 0));
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R * 3, 0, Math.PI * 2); ctx.fill();
-    ctx.globalCompositeOperation = "source-over";
-  }
-
-  let tunnelT = 0;
-  function drawTunnel() {
-    fade(0.25);
-    const cx = W / 2, cy = H / 2, rings = 22, sides = 6;
-    tunnelT += 0.004 + audio.level * 0.02;
-    const s = spectrum(rings, 40, 10000);
-    ctx.globalCompositeOperation = "lighter";
-    for (let r = 0; r < rings; r++) {
-      const z = ((r / rings + tunnelT) % 1);
-      const size = Math.pow(z, 2.2) * Math.max(W, H) * 0.9 * (1 + s[r] * 0.3);
-      const rot = tunnelT * 2 + z * 1.5 + audio.beatPulse * 0.2;
-      ctx.strokeStyle = rgba(paletteAt(r / rings), Math.min(1, z * 1.6) * (0.4 + s[r] * 0.6));
-      ctx.lineWidth = 1 + z * 4 * (0.5 + s[r]);
-      ctx.beginPath();
-      for (let k = 0; k <= sides; k++) {
-        const a = rot + (k / sides) * Math.PI * 2;
-        const x = cx + Math.cos(a) * size, y = cy + Math.sin(a) * size;
-        k === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.globalCompositeOperation = "source-over";
-  }
-
-  function roundRect(x, y, w, h, r) {
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
-    ctx.fill();
-  }
-
-  // ---------- Main loop ----------
-  let lastAuto = 0;
-  function frame(now) {
-    if (!running) return;
-    analyze(now);
-    stepPalette();
-    if ($("#autoCycle").checked && now - lastAuto > 20000 && audio.beat) { lastAuto = now; setMode(modeIndex + 1); }
-    MODES[modeIndex].draw();
-    $("#level i").style.width = (audio.level * 100).toFixed(0) + "%";
-    requestAnimationFrame(frame);
-  }
-
-  function setMode(i) {
-    modeIndex = (i + MODES.length) % MODES.length;
-    localStorage.setItem("pulse_mode", modeIndex);
-    $("#modeName").textContent = MODES[modeIndex].name;
-    particles.length = 0;
-    ctx.fillStyle = "#0a0814"; ctx.fillRect(0, 0, W, H);
-  }
-
-  // ---------- UI flow ----------
-  function showError(msg) { const e = $("#error"); e.textContent = msg; e.classList.remove("hidden"); }
-
-  function showStart(msg) {
-    running = false;
-    stopSource();
-    releaseWakeLock();
-    $("#start").classList.remove("hidden");
-    $("#hud").classList.add("hidden");
-    $("#error").classList.add("hidden");
-    if (msg) showError(msg);
-  }
-
-  async function begin(kind, file) {
-    ensureCtx(); // must run inside the tap for iOS/Safari
-    $("#error").classList.add("hidden");
-    try {
-      if (kind === "mic") await useMic();
-      else if (kind === "tab") await useTab();
-      else if (kind === "file") await useFile(file);
-    } catch (err) {
-      const name = err && err.name;
-      if (name === "NotAllowedError") showError("Permission was denied. Allow microphone/screen access in your browser's site settings and try again.");
-      else if (name === "NotFoundError") showError("No microphone was found.");
-      else showError(err.message || String(err));
-      return;
-    }
-    $("#playPause").classList.toggle("hidden", kind !== "file");
-    $("#start").classList.add("hidden");
-    $("#hud").classList.remove("hidden");
-    if (!localStorage.getItem("pulse_hinted")) { $("#hint").classList.remove("hidden"); localStorage.setItem("pulse_hinted", "1"); }
-    setMode(modeIndex);
-    poke();
-    requestWakeLock();
-    if (!running) { running = true; requestAnimationFrame(frame); }
-  }
-
-  document.querySelectorAll(".src[data-source]").forEach((el) => {
-    el.addEventListener("pointerdown", ensureCtx);
-    if (el.dataset.source !== "file") el.addEventListener("click", () => begin(el.dataset.source));
-  });
-  $("#fileInput").addEventListener("change", (e) => {
-    const f = e.target.files[0];
-    if (f) begin("file", f);
-    e.target.value = "";
-  });
-  if (!navigator.mediaDevices?.getDisplayMedia || isMobile) $("#tabBtn").classList.add("hidden");
-
-  $("#backBtn").addEventListener("click", () => showStart());
-  $("#prevMode").addEventListener("click", () => setMode(modeIndex - 1));
-  $("#nextMode").addEventListener("click", () => setMode(modeIndex + 1));
-  $("#sens").addEventListener("input", (e) => { sensitivity = Number(e.target.value); localStorage.setItem("pulse_sens", sensitivity); });
-  const savedSens = Number(localStorage.getItem("pulse_sens"));
-  if (savedSens) { sensitivity = savedSens; $("#sens").value = savedSens; }
-  $("#playPause").addEventListener("click", () => { if (!mediaEl) return; mediaEl.paused ? mediaEl.play() : mediaEl.pause(); });
-
-  // Tap canvas = next style
-  canvas.addEventListener("click", () => {
-    if (!running) return;
-    const hud = $("#hud");
-    if (hud.classList.contains("idle")) { poke(); return; } // first tap just reveals controls
-    setMode(modeIndex + 1); poke();
-  });
-
-  // Keyboard
-  window.addEventListener("keydown", (e) => {
-    if (!running) return;
-    if (e.key === "ArrowRight" || e.key === " ") { setMode(modeIndex + 1); e.preventDefault(); }
-    else if (e.key === "ArrowLeft") setMode(modeIndex - 1);
-    else if (e.key === "f") toggleFullscreen();
-    poke();
-  });
-
-  // Auto-hide HUD
-  let idleTimer = 0;
-  function poke() {
-    $("#hud").classList.remove("idle");
-    document.body.style.cursor = "";
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => { $("#hud").classList.add("idle"); document.body.style.cursor = "none"; }, 3500);
-  }
-  window.addEventListener("pointermove", (e) => { if (running && e.pointerType === "mouse") poke(); });
-  $("#hud").addEventListener("pointerdown", poke);
-
-  // Fullscreen (not available on iPhone Safari — use Add to Home Screen instead)
-  const fsEl = document.documentElement;
-  const canFS = !!(fsEl.requestFullscreen || fsEl.webkitRequestFullscreen);
-  if (!canFS) $("#fsBtn").classList.add("hidden");
-  function toggleFullscreen() {
-    const inFS = document.fullscreenElement || document.webkitFullscreenElement;
-    if (inFS) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else (fsEl.requestFullscreen || fsEl.webkitRequestFullscreen).call(fsEl).catch?.(() => {});
-  }
-  $("#fsBtn").addEventListener("click", toggleFullscreen);
-
-  // Keep the screen awake while visualizing
-  let wakeLock = null;
-  async function requestWakeLock() {
-    try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
-  }
-  function releaseWakeLock() { try { wakeLock?.release(); } catch (_) {} wakeLock = null; }
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && running) { requestWakeLock(); ensureCtx(); }
-  });
-
-  // ---------- Spotify (optional, PKCE, no backend) ----------
-  const SP_SCOPES = "user-read-currently-playing user-read-playback-state";
-  const redirectUri = (location.origin + location.pathname).replace(/index\.html$/, "");
-  $("#redirectUri").textContent = redirectUri;
-
-  const cfgId = (window.PULSE_CONFIG && window.PULSE_CONFIG.spotifyClientId) || "";
-  const idInput = $("#spClientId");
-  idInput.value = cfgId || localStorage.getItem("sp_client_id") || "";
-  if (cfgId) idInput.classList.add("hidden");
-  idInput.addEventListener("change", () => localStorage.setItem("sp_client_id", idInput.value.trim()));
-  const clientId = () => cfgId || idInput.value.trim();
-
-  const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  function randomString(len) {
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    return Array.from(crypto.getRandomValues(new Uint8Array(len)), (x) => chars[x % chars.length]).join("");
-  }
-
-  async function spotifyLogin() {
-    if (!clientId()) { $("#spSetup").open = true; idInput.focus(); setSpStatus("Paste your Spotify Client ID first (see setup)."); return; }
-    if (!crypto.subtle) { setSpStatus("Spotify login needs HTTPS."); return; }
-    localStorage.setItem("sp_client_id", clientId());
-    const verifier = randomString(64);
-    const state = randomString(16);
-    localStorage.setItem("sp_verifier", verifier);
-    localStorage.setItem("sp_state", state);
-    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-    const params = new URLSearchParams({
-      client_id: clientId(), response_type: "code", redirect_uri: redirectUri,
-      code_challenge_method: "S256", code_challenge: challenge, scope: SP_SCOPES, state,
-    });
-    location.href = "https://accounts.spotify.com/authorize?" + params;
-  }
-
-  async function tokenRequest(body) {
-    const res = await fetch("https://accounts.spotify.com/api/token", {
-      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body),
-    });
-    if (!res.ok) throw new Error("Spotify token error " + res.status);
-    const j = await res.json();
-    localStorage.setItem("sp_access", j.access_token);
-    if (j.refresh_token) localStorage.setItem("sp_refresh", j.refresh_token);
-    localStorage.setItem("sp_expires", String(Date.now() + (j.expires_in - 60) * 1000));
-  }
-
-  async function handleRedirect() {
-    const q = new URLSearchParams(location.search);
-    if (!q.has("code") && !q.has("error")) return;
-    history.replaceState(null, "", redirectUri);
-    if (q.get("error")) { setSpStatus("Spotify login was cancelled."); return; }
-    if (q.get("state") !== localStorage.getItem("sp_state")) { setSpStatus("Spotify login failed (state mismatch). Try again."); return; }
-    try {
-      await tokenRequest({
-        client_id: localStorage.getItem("sp_client_id") || clientId(), grant_type: "authorization_code",
-        code: q.get("code"), redirect_uri: redirectUri, code_verifier: localStorage.getItem("sp_verifier"),
-      });
-    } catch (e) { setSpStatus(e.message); }
-    localStorage.removeItem("sp_verifier"); localStorage.removeItem("sp_state");
-  }
-
-  async function accessToken() {
-    if (!localStorage.getItem("sp_access")) return null;
-    if (Date.now() > Number(localStorage.getItem("sp_expires") || 0)) {
-      const rt = localStorage.getItem("sp_refresh");
-      if (!rt) return null;
-      try { await tokenRequest({ grant_type: "refresh_token", refresh_token: rt, client_id: localStorage.getItem("sp_client_id") || clientId() }); }
-      catch (_) { spotifyLogout(); return null; }
-    }
-    return localStorage.getItem("sp_access");
-  }
-
-  function spotifyLogout() {
-    ["sp_access", "sp_refresh", "sp_expires"].forEach((k) => localStorage.removeItem(k));
-    $("#nowPlaying").classList.add("hidden");
-    targetPalette = DEFAULT_PALETTE.map(hexToRgb);
-    updateSpUi();
-  }
-
-  function setSpStatus(t) { $("#spStatus").textContent = t; }
-  function updateSpUi() {
-    const on = !!localStorage.getItem("sp_access");
-    const b = $("#spLogin");
-    b.textContent = on ? "✓ Spotify connected" : "Connect Spotify";
-    b.classList.toggle("connected", on);
-    $("#spLogout").classList.toggle("hidden", !on);
-    if (on) setSpStatus("Track info and album colors will show while music plays. Audio still comes from the mic or tab.");
-  }
-
-  let lastTrackId = null, pollTimer = 0;
-  async function pollNowPlaying() {
-    clearTimeout(pollTimer);
-    const tok = await accessToken();
-    if (!tok) { updateSpUi(); return; }
-    try {
-      const res = await fetch("https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode", {
-        headers: { Authorization: "Bearer " + tok },
-      });
-      if (res.status === 401) { localStorage.setItem("sp_expires", "0"); }
-      else if (res.status === 204 || !res.ok) { $("#nowPlaying").classList.add("hidden"); }
-      else {
-        const j = await res.json();
-        const item = j.item;
-        if (item) {
-          const title = item.name;
-          const artist = item.artists ? item.artists.map((a) => a.name).join(", ") : (item.show?.name || "");
-          const imgs = item.album?.images || item.images || [];
-          const art = (imgs[1] || imgs[0] || {}).url;
-          $("#npTitle").textContent = title; $("#npArtist").textContent = artist;
-          if (art) $("#npArt").src = art;
-          $("#nowPlaying").classList.toggle("hidden", !j.is_playing);
-          if (item.id !== lastTrackId && art) { lastTrackId = item.id; paletteFromImage(art); }
-        }
-      }
-    } catch (_) { /* network blip; try again next poll */ }
-    pollTimer = setTimeout(pollNowPlaying, document.hidden ? 15000 : 5000);
-  }
-
-  // Pull 3 vivid, distinct colors out of the album art
   function paletteFromImage(url) {
+    if (!url) { targetPalette = DEFAULT_PALETTE.map((c) => c.slice()); return; }
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
@@ -562,23 +162,18 @@
         const c = document.createElement("canvas"); c.width = c.height = 40;
         const x = c.getContext("2d", { willReadFrequently: true });
         x.drawImage(img, 0, 0, 40, 40);
-        const d = x.getImageData(0, 0, 40, 40).data;
-        const cands = [];
+        const d = x.getImageData(0, 0, 40, 40).data, cands = [];
         for (let i = 0; i < d.length; i += 4) {
           const [h, s, l] = rgbToHsl(d[i], d[i + 1], d[i + 2]);
-          if (l < 0.15 || l > 0.9) continue;
+          if (l < 0.15 || l > 0.9 || s < 0.2) continue;
           cands.push({ rgb: [d[i], d[i + 1], d[i + 2]], h, score: s * (1 - Math.abs(l - 0.55)) });
         }
         cands.sort((a, b) => b.score - a.score);
         const picked = [];
-        for (const cnd of cands) {
-          if (picked.every((p) => hueDist(p.h, cnd.h) > 35)) picked.push(cnd);
-          if (picked.length === 3) break;
-        }
-        while (picked.length < 3) picked.push({ rgb: hexToRgb(DEFAULT_PALETTE[picked.length]) });
-        // brighten so colors glow on dark bg
+        for (const cd of cands) { if (picked.every((p) => hueDist(p.h, cd.h) > 35)) picked.push(cd); if (picked.length === 3) break; }
+        let i = 0; while (picked.length < 3) picked.push({ rgb: DEFAULT_PALETTE[i++] });
         targetPalette = picked.map((p) => brighten(p.rgb));
-      } catch (_) { /* CORS-tainted canvas: keep current palette */ }
+      } catch (_) { /* artwork host without CORS: keep current colors */ }
     };
     img.src = url;
   }
@@ -587,18 +182,518 @@
     const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
     if (max === min) return [0, 0, l];
     const d = max - min, s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    let h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
     return [h * 60, s, l];
   }
   function hueDist(a, b) { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
   function brighten(c) { const m = Math.max(...c, 1); const k = Math.min(255 / m, 1.6); return c.map((v) => Math.min(255, v * k)); }
 
+  // ---------- Visual styles ----------
+  function drawBars() {
+    fade(0.35);
+    const n = W < 600 ? 48 : 96, s = spectrum(n), gap = 2, bw = (W - gap * (n + 1)) / n;
+    const base = H * 0.62, maxH = H * 0.5;
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < n; i++) {
+      const h = Math.max(2, s[i] * maxH * (1 + audio.beatPulse * 0.15)), x = gap + i * (bw + gap), c = paletteAt(i / (n - 1));
+      const g = ctx.createLinearGradient(0, base - h, 0, base);
+      g.addColorStop(0, rgba(c, 0.95)); g.addColorStop(1, rgba(c, 0.25));
+      ctx.fillStyle = g; roundRect(x, base - h, bw, h, Math.min(bw / 2, 6));
+      ctx.fillStyle = rgba(c, 0.12); roundRect(x, base + 4, bw, h * 0.35, Math.min(bw / 2, 6));
+    }
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  // Radial: crisp hairline spokes, no glow, no long trails.
+  let radialRot = 0;
+  function drawRadial() {
+    clear();
+    const half = 64, n = half * 2, s = spectrum(half, 40, 12000);
+    const [cx, cy] = center(), m = Math.min(W * 0.6, H);
+    const R = m * 0.17 * (1 + audio.bass * 0.22 + audio.beatPulse * 0.05), L = m * 0.26;
+    radialRot += 0.0012 + audio.mid * 0.004;
+    ctx.lineCap = "butt";
+    ctx.lineWidth = Math.max(1.5, ((2 * Math.PI * R) / n) * 0.4);
+    for (let i = 0; i < n; i++) {
+      const j = i < half ? i : n - 1 - i, v = s[j], a = radialRot + (i / n) * Math.PI * 2 - Math.PI / 2;
+      const cos = Math.cos(a), sin = Math.sin(a), r1 = R + 6 + v * L;
+      ctx.strokeStyle = rgba(paletteAt(j / half), 1);
+      ctx.beginPath(); ctx.moveTo(cx + cos * (R + 4), cy + sin * (R + 4)); ctx.lineTo(cx + cos * r1, cy + sin * r1); ctx.stroke();
+      if (v > 0.55) { ctx.fillStyle = rgba(paletteAt(j / half), 1); ctx.fillRect(cx + cos * (r1 + 5) - 1.25, cy + sin * (r1 + 5) - 1.25, 2.5, 2.5); }
+    }
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = rgba(palette[1], 0.9);
+    ctx.beginPath(); ctx.arc(cx, cy, R - 6, 0, Math.PI * 2); ctx.stroke();
+    if (audio.beatPulse > 0.05) { // a ring that snaps out on each beat
+      ctx.strokeStyle = rgba(palette[0], audio.beatPulse);
+      ctx.beginPath(); ctx.arc(cx, cy, (R - 6) * (1.6 - audio.beatPulse * 0.6), 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  function drawWave() {
+    fade(0.18);
+    const cy = H * 0.42, amp = H * 0.3;
+    ctx.globalCompositeOperation = "lighter";
+    for (let l = 0; l < 3; l++) {
+      const c = palette[l];
+      ctx.strokeStyle = rgba(c, 0.85 - l * 0.2); ctx.lineWidth = 3 - l * 0.7 + audio.beatPulse * 3;
+      ctx.shadowColor = rgba(c, 1); ctx.shadowBlur = 12;
+      ctx.beginPath();
+      const step = Math.max(1, Math.floor(wave.length / W));
+      for (let x = 0, i = 0; x <= W; x += 2, i += step * 2) {
+        const v = (wave[(i + l * 40) % wave.length] - 128) / 128;
+        const y = cy + v * amp * (live() ? sensitivity : 1) * (1 - l * 0.22) + (l - 1) * audio.bass * 30;
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0; ctx.globalCompositeOperation = "source-over";
+  }
+
+  // Particles: sharp streaks along their direction instead of soft glowing dots.
+  const particles = [];
+  function drawParticles() {
+    fade(0.55);
+    const [cx, cy] = center(), maxN = isMobile ? 420 : 900;
+    const spawn = Math.floor(2 + audio.level * 6 + (audio.beat ? 50 : 0));
+    for (let i = 0; i < spawn && particles.length < maxN; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 1 + Math.random() * 2 + audio.bass * 6 + (audio.beat ? 4 : 0);
+      particles.push({ x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, c: Math.random() });
+    }
+    const boost = 1 + audio.mid * 1.5;
+    ctx.lineCap = "butt"; ctx.lineWidth = 1.6;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * boost; p.y += p.vy * boost; p.vx *= 1.01; p.vy *= 1.01;
+      p.life -= 0.007 + audio.treble * 0.008;
+      if (p.life <= 0 || p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) { particles.splice(i, 1); continue; }
+      const tail = 3 + audio.level * 5;
+      ctx.strokeStyle = rgba(paletteAt(p.c), Math.min(1, p.life * 1.4));
+      ctx.beginPath(); ctx.moveTo(p.x - p.vx * tail, p.y - p.vy * tail); ctx.lineTo(p.x, p.y); ctx.stroke();
+    }
+    const R = Math.min(W, H) * (0.035 + audio.bass * 0.05);
+    ctx.lineWidth = 2; ctx.strokeStyle = rgba(palette[0], 1);
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = rgba(palette[2], 1);
+    ctx.beginPath(); ctx.arc(cx, cy, 3 + audio.beatPulse * 3, 0, Math.PI * 2); ctx.fill();
+  }
+
+  let tunnelT = 0;
+  function drawTunnel() {
+    fade(0.25);
+    const [cx, cy] = center(), rings = 22, sides = 6, s = spectrum(rings, 40, 10000);
+    tunnelT += 0.004 + audio.level * 0.02;
+    ctx.globalCompositeOperation = "lighter";
+    for (let r = 0; r < rings; r++) {
+      const z = (r / rings + tunnelT) % 1, size = Math.pow(z, 2.2) * Math.max(W, H) * 0.9 * (1 + s[r] * 0.3);
+      const rot = tunnelT * 2 + z * 1.5 + audio.beatPulse * 0.2;
+      ctx.strokeStyle = rgba(paletteAt(r / rings), Math.min(1, z * 1.6) * (0.4 + s[r] * 0.6));
+      ctx.lineWidth = 1 + z * 4 * (0.5 + s[r]);
+      ctx.beginPath();
+      for (let k = 0; k <= sides; k++) {
+        const a = rot + (k / sides) * Math.PI * 2;
+        k === 0 ? ctx.moveTo(cx + Math.cos(a) * size, cy + Math.sin(a) * size) : ctx.lineTo(cx + Math.cos(a) * size, cy + Math.sin(a) * size);
+      }
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = "source-over";
+  }
+  function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); ctx.fill(); }
+
+  const STYLES = [
+    { name: "Bars", draw: drawBars }, { name: "Radial", draw: drawRadial }, { name: "Waveform", draw: drawWave },
+    { name: "Particles", draw: drawParticles }, { name: "Tunnel", draw: drawTunnel },
+  ];
+  let styleIndex = Math.min(STYLES.length - 1, Number(localStorage.getItem("pulse_mode")) || 0);
+  function setStyle(i) {
+    styleIndex = (i + STYLES.length) % STYLES.length;
+    localStorage.setItem("pulse_mode", styleIndex);
+    $("#styleBtn").textContent = STYLES[styleIndex].name;
+    particles.length = 0; clear();
+  }
+  setStyle(styleIndex);
+
+  // ---------- Main loop ----------
+  let lastAuto = 0;
+  function frame(now) {
+    analyze(now);
+    stepPalette();
+    if ($("#autoCycle").checked && live() && audio.beat && now - lastAuto > 20000) { lastAuto = now; setStyle(styleIndex + 1); }
+    STYLES[styleIndex].draw();
+    if (mode === "music" || mode === "file") {
+      $("#progress").style.width = el.duration ? (el.currentTime / el.duration) * 100 + "%" : "0";
+    } else {
+      $("#progress").style.width = audio.level * 100 + "%";
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ---------- UI helpers ----------
+  let toastTimer = 0;
+  function toast(msg, ms = 3500) {
+    const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms);
+  }
+  function setNow(title, artist) { $("#title").textContent = title; $("#artist").textContent = artist; }
+
+  let openSheetEl = null;
+  function openSheet(id) {
+    closeSheet();
+    openSheetEl = $(id); openSheetEl.classList.add("open"); $("#backdrop").classList.add("open");
+    wake();
+  }
+  function closeSheet() {
+    if (openSheetEl) openSheetEl.classList.remove("open");
+    $("#backdrop").classList.remove("open"); openSheetEl = null;
+  }
+  $("#backdrop").addEventListener("click", closeSheet);
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
+
+  // Controls fade out while music plays; any touch brings them back.
+  let idleTimer = 0;
+  function wake() {
+    body.classList.remove("immersive");
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (live() && !openSheetEl) body.classList.add("immersive"); }, 4500);
+  }
+  window.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") wake(); });
+
+  // Tap visuals: toggle controls. Swipe sideways: change style.
+  let touchX = null, touchY = null;
+  canvas.addEventListener("pointerdown", (e) => { touchX = e.clientX; touchY = e.clientY; });
+  canvas.addEventListener("pointerup", (e) => {
+    if (touchX === null) return;
+    const dx = e.clientX - touchX, dy = e.clientY - touchY; touchX = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { setStyle(styleIndex + (dx < 0 ? 1 : -1)); wake(); return; }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      if (body.classList.contains("immersive")) wake();
+      else if (live()) { clearTimeout(idleTimer); body.classList.add("immersive"); }
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === "ArrowRight") setStyle(styleIndex + 1);
+    else if (e.key === "ArrowLeft") setStyle(styleIndex - 1);
+    else if (e.key === " " && (mode === "music" || mode === "file")) { e.preventDefault(); togglePlay(); }
+    else return;
+    wake();
+  });
+
+  // ---------- Audius ----------
+  const API = "https://api.audius.co/v1", APP = "pulse-visualizer";
+  const GENRES = ["Trending", "Electronic", "Hip-Hop/Rap", "House", "Lo-Fi", "Techno", "R&B/Soul", "Drum & Bass", "Dubstep", "Alternative", "Pop", "Ambient"];
+  let queue = [], qIndex = -1, currentList = "Trending", failures = 0;
+
+  const genresNav = $("#genres");
+  GENRES.forEach((g) => {
+    const b = document.createElement("button");
+    b.textContent = g.replace("Hip-Hop/Rap", "Hip-hop").replace("R&B/Soul", "R&B");
+    b.dataset.genre = g;
+    b.setAttribute("aria-pressed", g === currentList);
+    b.addEventListener("click", () => { pickList(g, true); });
+    genresNav.appendChild(b);
+  });
+  function markGenre(g) { genresNav.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.genre === g)); }
+
+  async function fetchTracks({ genre, query }) {
+    const p = new URLSearchParams({ app_name: APP, limit: "40" });
+    let url;
+    if (query) { p.set("query", query); url = `${API}/tracks/search?${p}`; }
+    else { p.set("time", "week"); if (genre && genre !== "Trending") p.set("genre", genre); url = `${API}/tracks/trending?${p}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("Audius " + res.status);
+    const j = await res.json();
+    return (j.data || []).filter((t) => t.is_streamable !== false && !t.is_stream_gated && t.duration > 45);
+  }
+
+  async function pickList(name, autoplay, query) {
+    currentList = name; if (!query) markGenre(name);
+    if (autoplay && mode !== "music") await setSource("music");
+    try {
+      const tracks = await fetchTracks(query ? { query } : { genre: name });
+      if (currentList !== name) return; // user moved on
+      if (!tracks.length) { toast(query ? `Nothing on Audius for “${query}”.` : `No ${name} tracks right now. Try another genre.`); return; }
+      queue = tracks; renderList();
+      if (autoplay) playIndex(0);
+    } catch (_) {
+      toast("Couldn't reach Audius. Check your connection, or switch to the microphone.");
+    }
+  }
+
+  function art(t) { const a = t.artwork || {}; return a["480x480"] || a["150x150"] || a["1000x1000"] || ""; }
+  function streamUrls(t) {
+    const urls = [];
+    if (t.stream?.url) {
+      urls.push(t.stream.url);
+      (t.stream.mirrors || []).forEach((m) => { try { const u = new URL(t.stream.url); urls.push(m.replace(/\/$/, "") + u.pathname + u.search); } catch (_) {} });
+    }
+    urls.push(`${API}/tracks/${t.id}/stream?app_name=${APP}`);
+    return urls;
+  }
+
+  let currentUrls = [], urlIndex = 0;
+  function playIndex(i) {
+    if (!queue.length) return;
+    qIndex = (i + queue.length) % queue.length;
+    const t = queue[qIndex];
+    setNow(t.title, t.user?.name || "");
+    paletteFromImage(art(t));
+    currentUrls = streamUrls(t); urlIndex = 0;
+    el.src = currentUrls[0];
+    el.play().catch(() => body.classList.remove("playing"));
+    renderList();
+    setMediaSession(t);
+  }
+
+  el.addEventListener("error", () => {
+    if (mode !== "music" || el.src === SILENT || !el.src) return;
+    if (++urlIndex < currentUrls.length) { el.src = currentUrls[urlIndex]; el.play().catch(() => {}); return; }
+    if (++failures >= 3) { failures = 0; toast("Audius isn't streaming right now. Try again later, or use the microphone."); return; }
+    toast("That track wouldn't play. Skipping to the next one.");
+    playIndex(qIndex + 1);
+  });
+  el.addEventListener("playing", () => { failures = 0; body.classList.add("playing"); wake(); });
+  el.addEventListener("pause", () => { body.classList.remove("playing"); wake(); });
+  el.addEventListener("ended", () => { if (mode === "music") playIndex(qIndex + 1); });
+
+  function renderList() {
+    const ol = $("#trackList"); ol.innerHTML = "";
+    if (!queue.length) { ol.innerHTML = '<li class="empty">Search for an artist or song.</li>'; return; }
+    queue.forEach((t, i) => {
+      const li = document.createElement("li");
+      if (i === qIndex) li.className = "current";
+      const b = document.createElement("button");
+      const img = document.createElement("img"); img.loading = "lazy"; img.alt = ""; img.src = art(t);
+      const txt = document.createElement("span");
+      const tt = document.createElement("div"); tt.className = "t"; tt.textContent = t.title;
+      const aa = document.createElement("div"); aa.className = "a"; aa.textContent = t.user?.name || "";
+      txt.append(tt, aa);
+      const d = document.createElement("span"); d.className = "d";
+      d.textContent = `${Math.floor(t.duration / 60)}:${String(t.duration % 60).padStart(2, "0")}`;
+      b.append(img, txt, d);
+      b.addEventListener("click", async () => { if (mode !== "music") await setSource("music"); playIndex(i); closeSheet(); });
+      li.appendChild(b); ol.appendChild(li);
+    });
+  }
+
+  function setMediaSession(t) {
+    if (!("mediaSession" in navigator)) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: t.title, artist: t.user?.name || "", album: "Pulse",
+      artwork: art(t) ? [{ src: art(t), sizes: "480x480", type: "image/jpeg" }] : [],
+    });
+  }
+  if ("mediaSession" in navigator) {
+    const ms = navigator.mediaSession;
+    ms.setActionHandler("play", () => el.play());
+    ms.setActionHandler("pause", () => el.pause());
+    ms.setActionHandler("nexttrack", () => playIndex(qIndex + 1));
+    ms.setActionHandler("previoustrack", () => playIndex(qIndex - 1));
+  }
+
+  function togglePlay() {
+    ensureCtx();
+    if (mode === "music" && qIndex < 0) {
+      if (queue.length) playIndex(0); else pickList(currentList, true);
+      return;
+    }
+    if (el.paused) el.play().catch(() => {}); else el.pause();
+  }
+  $("#playBtn").addEventListener("click", togglePlay);
+  $("#nextBtn").addEventListener("click", () => { if (mode === "music") playIndex(qIndex + 1); });
+  $("#prevBtn").addEventListener("click", () => {
+    if (mode !== "music") return;
+    if (el.currentTime > 4) el.currentTime = 0; else playIndex(qIndex - 1);
+  });
+  $("#nowBtn").addEventListener("click", () => { if (mode === "music") { renderList(); openSheet("#queueSheet"); } else openSheet("#sourceSheet"); });
+  $("#searchForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = $("#searchInput").value.trim(); if (!q) return;
+    $("#searchInput").blur();
+    pickList("search:" + q, false, q).then(() => { markGenre(null); });
+  });
+
+  // Preload trending so the first tap on play starts instantly (needed on iPhone).
+  pickList("Trending", false);
+
+  // ---------- Sources ----------
+  const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  const SOURCE_LABEL = { music: "Audius", mic: "Microphone", tab: "Browser tab", file: "This device" };
+
+  function stopStream() {
+    if (streamSource) { try { streamSource.disconnect(); } catch (_) {} streamSource = null; }
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  }
+
+  async function setSource(next, file) {
+    ensureCtx();
+    try {
+      if (next === "mic" || next === "tab") {
+        let s;
+        if (next === "mic") {
+          if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser can't use the microphone here.");
+          s = await navigator.mediaDevices.getUserMedia({ audio: RAW_AUDIO, video: false });
+        } else {
+          s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: RAW_AUDIO, systemAudio: "include", selfBrowserSurface: "exclude" });
+          const a = s.getAudioTracks();
+          if (!a.length) { s.getTracks().forEach((t) => t.stop()); throw new Error("No sound was shared. Choose a tab and turn on “Share tab audio”."); }
+          s.getVideoTracks().forEach((t) => t.stop());
+          s = new MediaStream(a);
+          a[0].addEventListener("ended", () => setSource("music"));
+        }
+        el.pause(); stopStream(); route(false);
+        stream = s; streamSource = audioCtx.createMediaStreamSource(s); streamSource.connect(analyser);
+        mode = next;
+        setNow(next === "mic" ? "Listening" : "Tab audio", next === "mic" ? "Play something nearby: Spotify, YouTube, a speaker" : "Visualizing the tab you shared");
+        targetPalette = DEFAULT_PALETTE.map((c) => c.slice());
+        pollNowPlaying();
+      } else if (next === "file") {
+        stopStream(); route(true); mode = "file";
+        el.src = URL.createObjectURL(file);
+        el.play().catch(() => {});
+        setNow(file.name.replace(/\.[^.]+$/, ""), "From this device");
+        targetPalette = DEFAULT_PALETTE.map((c) => c.slice());
+      } else {
+        stopStream(); route(true);
+        const wasOther = mode !== "music";
+        mode = "music";
+        if (wasOther) {
+          el.pause(); el.removeAttribute("src");
+          if (qIndex >= 0) { setNow(queue[qIndex].title, queue[qIndex].user?.name || ""); paletteFromImage(art(queue[qIndex])); currentUrls = streamUrls(queue[qIndex]); urlIndex = 0; el.src = currentUrls[0]; }
+          else setNow("Pick a sound", "Free music from Audius plays right here");
+        }
+      }
+    } catch (err) {
+      if (err?.name === "NotAllowedError") toast("Access was blocked. Allow it in your browser's site settings, then try again.", 5000);
+      else if (err?.name === "NotFoundError") toast("No microphone found on this device.");
+      else toast(err?.message || String(err), 5000);
+      return;
+    }
+    $("#sourceBtn").textContent = SOURCE_LABEL[mode];
+    $("#transport").hidden = mode === "mic" || mode === "tab";
+    genresNav.hidden = mode !== "music";
+    document.querySelectorAll(".opt").forEach((o) => o.setAttribute("aria-current", o.dataset.source === mode));
+    requestWakeLock();
+    wake();
+  }
+
+  $("#sourceBtn").addEventListener("click", () => openSheet("#sourceSheet"));
+  document.querySelectorAll(".opt[data-source]").forEach((o) => {
+    if (o.dataset.source === "file") return;
+    o.addEventListener("click", () => { closeSheet(); setSource(o.dataset.source); });
+  });
+  $("#fileInput").addEventListener("change", (e) => {
+    const f = e.target.files[0]; e.target.value = "";
+    if (f) { closeSheet(); setSource("file", f); }
+  });
+  if (!navigator.mediaDevices?.getDisplayMedia || isMobile) $("#tabOpt").hidden = true;
+  document.querySelector('.opt[data-source="music"]').setAttribute("aria-current", "true");
+
+  // ---------- Settings ----------
+  $("#moreBtn").addEventListener("click", () => openSheet("#moreSheet"));
+  $("#styleBtn").addEventListener("click", () => setStyle(styleIndex + 1));
+  $("#sens").value = sensitivity;
+  $("#sens").addEventListener("input", (e) => { sensitivity = Number(e.target.value); localStorage.setItem("pulse_sens", sensitivity); });
+  $("#autoCycle").checked = localStorage.getItem("pulse_auto") === "1";
+  $("#autoCycle").addEventListener("change", (e) => localStorage.setItem("pulse_auto", e.target.checked ? "1" : "0"));
+
+  const root = document.documentElement;
+  const canFS = !!(root.requestFullscreen || root.webkitRequestFullscreen);
+  if (!canFS) { $("#fsBtn").hidden = true; if (isIOS && !navigator.standalone) $("#iosTip").hidden = false; }
+  $("#fsBtn").addEventListener("click", () => {
+    closeSheet();
+    if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else { const p = (root.requestFullscreen || root.webkitRequestFullscreen).call(root); p?.catch?.(() => {}); }
+  });
+
+  let wakeLock = null;
+  async function requestWakeLock() { try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => (wakeLock = null)); } } catch (_) {} }
+  el.addEventListener("playing", requestWakeLock);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { if (live()) requestWakeLock(); if (audioCtx) audioCtx.resume(); } });
+
+  // ---------- Spotify now playing (labels mic/tab audio) ----------
+  const SP_SCOPES = "user-read-currently-playing user-read-playback-state";
+  const redirectUri = (location.origin + location.pathname).replace(/index\.html$/, "");
+  $("#redirectUri").textContent = redirectUri;
+  const cfgId = window.PULSE_CONFIG?.spotifyClientId || "";
+  const idInput = $("#spClientId");
+  idInput.value = cfgId || localStorage.getItem("sp_client_id") || "";
+  if (cfgId) $("#spSetup").hidden = true;
+  idInput.addEventListener("change", () => localStorage.setItem("sp_client_id", idInput.value.trim()));
+  const clientId = () => cfgId || idInput.value.trim() || localStorage.getItem("sp_client_id") || "";
+
+  const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const randomString = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"[x % 62]).join("");
+
+  async function spotifyLogin() {
+    if (!clientId()) { $("#spSetup").open = true; idInput.focus(); $("#spStatus").textContent = "Add your Spotify Client ID first."; return; }
+    localStorage.setItem("sp_client_id", clientId());
+    const verifier = randomString(64), state = randomString(16);
+    localStorage.setItem("sp_verifier", verifier); localStorage.setItem("sp_state", state);
+    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    location.href = "https://accounts.spotify.com/authorize?" + new URLSearchParams({
+      client_id: clientId(), response_type: "code", redirect_uri: redirectUri,
+      code_challenge_method: "S256", code_challenge: challenge, scope: SP_SCOPES, state,
+    });
+  }
+  async function tokenRequest(params) {
+    const res = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(params),
+    });
+    if (!res.ok) throw new Error("Spotify sign-in failed (" + res.status + ").");
+    const j = await res.json();
+    localStorage.setItem("sp_access", j.access_token);
+    if (j.refresh_token) localStorage.setItem("sp_refresh", j.refresh_token);
+    localStorage.setItem("sp_expires", String(Date.now() + (j.expires_in - 60) * 1000));
+  }
+  async function handleRedirect() {
+    const q = new URLSearchParams(location.search);
+    if (!q.has("code") && !q.has("error")) return false;
+    history.replaceState(null, "", redirectUri);
+    if (q.get("error") || q.get("state") !== localStorage.getItem("sp_state")) { toast("Spotify sign-in didn't finish. Try again."); return false; }
+    try {
+      await tokenRequest({ client_id: clientId(), grant_type: "authorization_code", code: q.get("code"), redirect_uri: redirectUri, code_verifier: localStorage.getItem("sp_verifier") });
+      localStorage.removeItem("sp_verifier"); localStorage.removeItem("sp_state");
+      return true;
+    } catch (e) { toast(e.message); return false; }
+  }
+  async function accessToken() {
+    if (!localStorage.getItem("sp_access")) return null;
+    if (Date.now() > Number(localStorage.getItem("sp_expires") || 0)) {
+      const rt = localStorage.getItem("sp_refresh"); if (!rt) return null;
+      try { await tokenRequest({ grant_type: "refresh_token", refresh_token: rt, client_id: clientId() }); } catch (_) { spotifyLogout(); return null; }
+    }
+    return localStorage.getItem("sp_access");
+  }
+  function spotifyLogout() { ["sp_access", "sp_refresh", "sp_expires"].forEach((k) => localStorage.removeItem(k)); updateSpUi(); }
+  function updateSpUi() {
+    const on = !!localStorage.getItem("sp_access");
+    $("#spLogin").textContent = on ? "Spotify connected" : "Connect Spotify";
+    $("#spLogin").classList.toggle("connected", on);
+    $("#spLogout").hidden = !on;
+  }
+  let pollTimer = 0, lastSpTrack = null;
+  async function pollNowPlaying() {
+    clearTimeout(pollTimer);
+    if (mode !== "mic" && mode !== "tab") return;
+    const tok = await accessToken();
+    if (!tok) return;
+    try {
+      const res = await fetch("https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode", { headers: { Authorization: "Bearer " + tok } });
+      if (res.status === 401) localStorage.setItem("sp_expires", "0");
+      else if (res.ok && res.status !== 204) {
+        const j = await res.json(), it = j.item;
+        if (it && j.is_playing && (mode === "mic" || mode === "tab")) {
+          setNow(it.name, it.artists ? it.artists.map((a) => a.name).join(", ") : it.show?.name || "");
+          const imgs = it.album?.images || it.images || [];
+          if (it.id !== lastSpTrack) { lastSpTrack = it.id; paletteFromImage((imgs[1] || imgs[0] || {}).url); }
+        }
+      }
+    } catch (_) {}
+    pollTimer = setTimeout(pollNowPlaying, document.hidden ? 15000 : 5000);
+  }
   $("#spLogin").addEventListener("click", () => { if (!localStorage.getItem("sp_access")) spotifyLogin(); });
   $("#spLogout").addEventListener("click", spotifyLogout);
-
-  (async () => {
-    await handleRedirect();
-    updateSpUi();
-    pollNowPlaying();
-  })();
+  handleRedirect().then((ok) => { updateSpUi(); if (ok) { toast("Spotify connected. Turn on the microphone to see what's playing."); openSheet("#sourceSheet"); } });
 })();
