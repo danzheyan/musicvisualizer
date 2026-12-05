@@ -20,15 +20,19 @@
 
   <header class="top">
     <span class="mark">Pulse</span>
-    <button id="sourceBtn" class="source" aria-haspopup="dialog">Audius</button>
+    <button id="sourceBtn" class="source" aria-haspopup="dialog">Songs</button>
   </header>
 
   <main class="deck">
+    <button id="searchPill" class="search-pill">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.8 4.8-1.4 1.4-4.8-4.8A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>
+      Search any song
+    </button>
     <nav class="genres" id="genres" aria-label="Genres"></nav>
 
     <button id="nowBtn" class="now" aria-haspopup="dialog">
-      <span id="title" class="title">Pick a sound</span>
-      <span id="artist" class="artist">Free music from Audius plays right here</span>
+      <span id="title" class="title">Pick a song</span>
+      <span id="artist" class="artist">Search for any song, or tap a genre</span>
     </button>
 
     <div class="progress" aria-hidden="true"><i id="progress"></i></div>
@@ -56,16 +60,16 @@
 
   <section id="queueSheet" class="sheet" role="dialog" aria-label="Tracks">
     <form id="searchForm" class="search">
-      <input id="searchInput" type="search" placeholder="Search artists or songs" enterkeyhint="search" autocomplete="off" />
+      <input id="searchInput" type="search" placeholder="Song or artist" enterkeyhint="search" autocomplete="off" />
     </form>
     <ol id="trackList" class="tracks"></ol>
-    <p class="credit">Music streams free from <a href="https://audius.co" target="_blank" rel="noopener">Audius</a>, where you can follow the artists.</p>
+    <p class="credit">Popular songs play as 30-second previews from Apple Music. Full songs stream free from <a href="https://audius.co" target="_blank" rel="noopener">Audius</a>, where you can follow the artists.</p>
   </section>
 
   <section id="sourceSheet" class="sheet" role="dialog" aria-label="Sound source">
     <h2>Where the sound comes from</h2>
     <div class="options">
-      <button class="opt" data-source="music"><b>Audius</b><span>Free music that plays right here. Nothing to set up.</span></button>
+      <button class="opt" data-source="music"><b>Song search</b><span>Pick a song and it plays right here. Nothing to set up.</span></button>
       <button class="opt" data-source="mic"><b>Microphone</b><span>Hears Spotify, YouTube or anything else playing nearby.</span></button>
       <button class="opt" data-source="tab" id="tabOpt"><b>Browser tab</b><span>Desktop Chrome or Edge. Pick a YouTube or Spotify tab and turn on tab audio.</span></button>
       <label class="opt" data-source="file"><b>Song on this device</b><span>MP3, M4A or WAV.</span><input type="file" id="fileInput" accept="audio/*" hidden /></label>

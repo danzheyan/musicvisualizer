@@ -1,5 +1,5 @@
 /* Pulse — browser music visualizer
- * Sources: Audius (free streaming, default), microphone, browser tab (desktop), local file.
+ * Sources: song search (Apple previews + full Audius songs), Audius genres, microphone, browser tab (desktop), local file.
  * Optional Spotify "now playing" (PKCE, no backend) to label mic/tab audio.
  */
 (() => {
@@ -380,23 +380,49 @@
     wake();
   });
 
-  // ---------- Audius ----------
+  // ---------- Music catalog ----------
+  // Two sources, one shape: { key, title, artist, art, duration, urls[], preview, link }
+  //  - Audius: full-length songs from independent artists (genre browsing + search)
+  //  - Apple (iTunes Search API): 30-second previews of popular songs (search only)
   const API = "https://api.audius.co/v1", APP = "pulse-visualizer";
   const GENRES = ["Trending", "Electronic", "Hip-Hop/Rap", "House", "Lo-Fi", "Techno", "R&B/Soul", "Drum & Bass", "Dubstep", "Alternative", "Pop", "Ambient"];
-  let queue = [], qIndex = -1, currentList = "Trending", failures = 0;
+  const genreLabel = (g) => g.replace("Hip-Hop/Rap", "Hip-hop").replace("R&B/Soul", "R&B");
+  let queue = [], qIndex = -1, currentKey = null, browseName = "Trending", failures = 0;
+  let groups = [];      // what the song list shows
+  let lastQuery = "";
 
   const genresNav = $("#genres");
   GENRES.forEach((g) => {
     const b = document.createElement("button");
-    b.textContent = g.replace("Hip-Hop/Rap", "Hip-hop").replace("R&B/Soul", "R&B");
+    b.textContent = genreLabel(g);
     b.dataset.genre = g;
-    b.setAttribute("aria-pressed", g === currentList);
-    b.addEventListener("click", () => { pickList(g, true); });
+    b.setAttribute("aria-pressed", g === browseName);
+    b.addEventListener("click", () => browse(g, true));
     genresNav.appendChild(b);
   });
   function markGenre(g) { genresNav.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.genre === g)); }
 
-  async function fetchTracks({ genre, query }) {
+  function fromAudius(t) {
+    const a = t.artwork || {}, urls = [];
+    if (t.stream?.url) {
+      urls.push(t.stream.url);
+      (t.stream.mirrors || []).forEach((m) => { try { const u = new URL(t.stream.url); urls.push(m.replace(/\/$/, "") + u.pathname + u.search); } catch (_) {} });
+    }
+    urls.push(`${API}/tracks/${t.id}/stream?app_name=${APP}`);
+    return {
+      key: "a" + t.id, title: t.title, artist: t.user?.name || "", duration: t.duration, urls, preview: false,
+      art: a["480x480"] || a["150x150"] || a["1000x1000"] || "",
+      link: t.permalink ? "https://audius.co" + t.permalink : "https://audius.co",
+    };
+  }
+  function fromApple(r) {
+    return {
+      key: "i" + r.trackId, title: r.trackName, artist: r.artistName, duration: 30, urls: [r.previewUrl], preview: true,
+      art: (r.artworkUrl100 || "").replace(/100x100bb/, "600x600bb"), link: r.trackViewUrl,
+    };
+  }
+
+  async function audiusTracks({ genre, query }) {
     const p = new URLSearchParams({ app_name: APP, limit: "40" });
     let url;
     if (query) { p.set("query", query); url = `${API}/tracks/search?${p}`; }
@@ -404,84 +430,125 @@
     const res = await fetch(url);
     if (!res.ok) throw new Error("Audius " + res.status);
     const j = await res.json();
-    return (j.data || []).filter((t) => t.is_streamable !== false && !t.is_stream_gated && t.duration > 45);
+    return (j.data || []).filter((t) => t.is_streamable !== false && !t.is_stream_gated && t.duration > 45).map(fromAudius);
   }
 
-  async function pickList(name, autoplay, query) {
-    currentList = name; if (!query) markGenre(name);
+  // Apple's search endpoint doesn't send CORS headers, so it's loaded as JSONP.
+  function jsonp(url) {
+    return new Promise((resolve, reject) => {
+      const cb = "__pulse" + Math.random().toString(36).slice(2);
+      const s = document.createElement("script");
+      const done = () => { clearTimeout(timer); delete window[cb]; s.remove(); };
+      const timer = setTimeout(() => { done(); reject(new Error("timeout")); }, 9000);
+      window[cb] = (data) => { done(); resolve(data); };
+      s.onerror = () => { done(); reject(new Error("load")); };
+      s.src = url + "&callback=" + cb;
+      document.head.appendChild(s);
+    });
+  }
+  async function appleTracks(query) {
+    const p = new URLSearchParams({ term: query, media: "music", entity: "song", limit: "25" });
+    const j = await jsonp("https://itunes.apple.com/search?" + p);
+    return (j.results || []).filter((r) => r.previewUrl).map(fromApple);
+  }
+
+  async function browse(genre, autoplay) {
+    browseName = genre; lastQuery = ""; $("#searchInput").value = ""; markGenre(genre);
     if (autoplay && mode !== "music") await setSource("music");
     try {
-      const tracks = await fetchTracks(query ? { query } : { genre: name });
-      if (currentList !== name) return; // user moved on
-      if (!tracks.length) { toast(query ? `Nothing on Audius for “${query}”.` : `No ${name} tracks right now. Try another genre.`); return; }
-      queue = tracks; renderList();
-      if (autoplay) playIndex(0);
+      const tracks = await audiusTracks({ genre });
+      if (browseName !== genre) return;
+      if (!tracks.length) { toast(`No ${genreLabel(genre)} songs right now. Try another genre.`); return; }
+      groups = [{ heading: genre === "Trending" ? "Trending on Audius" : `${genreLabel(genre)} on Audius`, items: tracks }];
+      renderList();
+      if (autoplay) { queue = tracks; playIndex(0); }
     } catch (_) {
-      toast("Couldn't reach Audius. Check your connection, or switch to the microphone.");
+      toast("Couldn't load songs. Check your connection, or switch to the microphone.");
     }
   }
 
-  function art(t) { const a = t.artwork || {}; return a["480x480"] || a["150x150"] || a["1000x1000"] || ""; }
-  function streamUrls(t) {
-    const urls = [];
-    if (t.stream?.url) {
-      urls.push(t.stream.url);
-      (t.stream.mirrors || []).forEach((m) => { try { const u = new URL(t.stream.url); urls.push(m.replace(/\/$/, "") + u.pathname + u.search); } catch (_) {} });
+  async function search(q) {
+    lastQuery = q; markGenre(null);
+    $("#trackList").innerHTML = '<li class="empty">Searching…</li>';
+    const [apple, audius] = await Promise.allSettled([appleTracks(q), audiusTracks({ query: q })]);
+    if (lastQuery !== q) return;
+    groups = [];
+    if (apple.status === "fulfilled" && apple.value.length) groups.push({ heading: "Popular songs", note: "30-second previews from Apple Music", items: apple.value });
+    if (audius.status === "fulfilled" && audius.value.length) groups.push({ heading: "Full songs on Audius", items: audius.value });
+    if (!groups.length) {
+      const offline = apple.status === "rejected" && audius.status === "rejected";
+      $("#trackList").innerHTML = `<li class="empty">${offline ? "Search isn't reachable right now. Check your connection." : `No songs found for “${escapeHtml(q)}”. Try the artist's name.`}</li>`;
+      return;
     }
-    urls.push(`${API}/tracks/${t.id}/stream?app_name=${APP}`);
-    return urls;
+    renderList();
   }
+  function escapeHtml(s) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
   let currentUrls = [], urlIndex = 0;
+  function nowLine(t) { return t.preview ? `${t.artist}, 30-second preview` : t.artist; }
+  function loadTrack(t) {
+    currentKey = t.key;
+    setNow(t.title, nowLine(t));
+    paletteFromImage(t.art);
+    currentUrls = t.urls; urlIndex = 0;
+    el.src = currentUrls[0];
+    setMediaSession(t);
+  }
   function playIndex(i) {
     if (!queue.length) return;
     qIndex = (i + queue.length) % queue.length;
-    const t = queue[qIndex];
-    setNow(t.title, t.user?.name || "");
-    paletteFromImage(art(t));
-    currentUrls = streamUrls(t); urlIndex = 0;
-    el.src = currentUrls[0];
+    loadTrack(queue[qIndex]);
     el.play().catch(() => body.classList.remove("playing"));
     renderList();
-    setMediaSession(t);
   }
 
   el.addEventListener("error", () => {
     if (mode !== "music" || el.src === SILENT || !el.src) return;
     if (++urlIndex < currentUrls.length) { el.src = currentUrls[urlIndex]; el.play().catch(() => {}); return; }
-    if (++failures >= 3) { failures = 0; toast("Audius isn't streaming right now. Try again later, or use the microphone."); return; }
-    toast("That track wouldn't play. Skipping to the next one.");
+    if (++failures >= 3) { failures = 0; toast("These songs won't load right now. Try another search, or use the microphone."); return; }
+    toast("That song wouldn't play. Skipping to the next one.");
     playIndex(qIndex + 1);
   });
   el.addEventListener("playing", () => { failures = 0; body.classList.add("playing"); wake(); });
   el.addEventListener("pause", () => { body.classList.remove("playing"); wake(); });
   el.addEventListener("ended", () => { if (mode === "music") playIndex(qIndex + 1); });
 
+  function fmt(sec) { return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
   function renderList() {
     const ol = $("#trackList"); ol.innerHTML = "";
-    if (!queue.length) { ol.innerHTML = '<li class="empty">Search for an artist or song.</li>'; return; }
-    queue.forEach((t, i) => {
-      const li = document.createElement("li");
-      if (i === qIndex) li.className = "current";
-      const b = document.createElement("button");
-      const img = document.createElement("img"); img.loading = "lazy"; img.alt = ""; img.src = art(t);
-      const txt = document.createElement("span");
-      const tt = document.createElement("div"); tt.className = "t"; tt.textContent = t.title;
-      const aa = document.createElement("div"); aa.className = "a"; aa.textContent = t.user?.name || "";
-      txt.append(tt, aa);
-      const d = document.createElement("span"); d.className = "d";
-      d.textContent = `${Math.floor(t.duration / 60)}:${String(t.duration % 60).padStart(2, "0")}`;
-      b.append(img, txt, d);
-      b.addEventListener("click", async () => { if (mode !== "music") await setSource("music"); playIndex(i); closeSheet(); });
-      li.appendChild(b); ol.appendChild(li);
+    if (!groups.length) { ol.innerHTML = '<li class="empty">Search for a song or artist.</li>'; return; }
+    groups.forEach((g) => {
+      const h = document.createElement("li"); h.className = "group";
+      h.innerHTML = `<h3></h3>${g.note ? "<p></p>" : ""}`;
+      h.querySelector("h3").textContent = g.heading;
+      if (g.note) h.querySelector("p").textContent = g.note;
+      ol.appendChild(h);
+      g.items.forEach((t, i) => {
+        const li = document.createElement("li");
+        if (t.key === currentKey) li.className = "current";
+        const b = document.createElement("button");
+        const img = document.createElement("img"); img.loading = "lazy"; img.alt = ""; if (t.art) img.src = t.art;
+        const txt = document.createElement("span");
+        const tt = document.createElement("div"); tt.className = "t"; tt.textContent = t.title;
+        const aa = document.createElement("div"); aa.className = "a"; aa.textContent = t.artist;
+        txt.append(tt, aa);
+        const d = document.createElement("span"); d.className = "d"; d.textContent = t.preview ? "0:30" : fmt(t.duration);
+        b.append(img, txt, d);
+        b.addEventListener("click", async () => {
+          ensureCtx();
+          if (mode !== "music") await setSource("music");
+          queue = g.items; playIndex(i); closeSheet();
+        });
+        li.appendChild(b); ol.appendChild(li);
+      });
     });
   }
 
   function setMediaSession(t) {
     if (!("mediaSession" in navigator)) return;
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: t.title, artist: t.user?.name || "", album: "Pulse",
-      artwork: art(t) ? [{ src: art(t), sizes: "480x480", type: "image/jpeg" }] : [],
+      title: t.title, artist: t.artist, album: "Pulse",
+      artwork: t.art ? [{ src: t.art, sizes: "480x480", type: "image/jpeg" }] : [],
     });
   }
   if ("mediaSession" in navigator) {
@@ -495,7 +562,7 @@
   function togglePlay() {
     ensureCtx();
     if (mode === "music" && qIndex < 0) {
-      if (queue.length) playIndex(0); else pickList(currentList, true);
+      if (groups.length) { queue = groups[0].items; playIndex(0); } else browse(browseName, true);
       return;
     }
     if (el.paused) el.play().catch(() => {}); else el.pause();
@@ -506,20 +573,25 @@
     if (mode !== "music") return;
     if (el.currentTime > 4) el.currentTime = 0; else playIndex(qIndex - 1);
   });
-  $("#nowBtn").addEventListener("click", () => { if (mode === "music") { renderList(); openSheet("#queueSheet"); } else openSheet("#sourceSheet"); });
+  function openSongs(focus) {
+    renderList(); openSheet("#queueSheet");
+    if (focus) $("#searchInput").focus();
+  }
+  $("#searchPill").addEventListener("click", () => openSongs(true));
+  $("#nowBtn").addEventListener("click", () => { if (mode === "music") openSongs(false); else openSheet("#sourceSheet"); });
   $("#searchForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const q = $("#searchInput").value.trim(); if (!q) return;
     $("#searchInput").blur();
-    pickList("search:" + q, false, q).then(() => { markGenre(null); });
+    search(q);
   });
 
   // Preload trending so the first tap on play starts instantly (needed on iPhone).
-  pickList("Trending", false);
+  browse("Trending", false);
 
   // ---------- Sources ----------
   const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-  const SOURCE_LABEL = { music: "Audius", mic: "Microphone", tab: "Browser tab", file: "This device" };
+  const SOURCE_LABEL = { music: "Songs", mic: "Microphone", tab: "Browser tab", file: "This device" };
 
   function stopStream() {
     if (streamSource) { try { streamSource.disconnect(); } catch (_) {} streamSource = null; }
@@ -560,8 +632,8 @@
         mode = "music";
         if (wasOther) {
           el.pause(); el.removeAttribute("src");
-          if (qIndex >= 0) { setNow(queue[qIndex].title, queue[qIndex].user?.name || ""); paletteFromImage(art(queue[qIndex])); currentUrls = streamUrls(queue[qIndex]); urlIndex = 0; el.src = currentUrls[0]; }
-          else setNow("Pick a sound", "Free music from Audius plays right here");
+          if (qIndex >= 0) loadTrack(queue[qIndex]);
+          else setNow("Pick a song", "Search for any song, or tap a genre");
         }
       }
     } catch (err) {
@@ -573,6 +645,7 @@
     $("#sourceBtn").textContent = SOURCE_LABEL[mode];
     $("#transport").hidden = mode === "mic" || mode === "tab";
     genresNav.hidden = mode !== "music";
+    $("#searchPill").hidden = mode !== "music";
     document.querySelectorAll(".opt").forEach((o) => o.setAttribute("aria-current", o.dataset.source === mode));
     requestWakeLock();
     wake();

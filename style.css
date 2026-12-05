@@ -41,6 +41,12 @@ canvas#viz { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100
   background: linear-gradient(to top, rgba(18, 11, 24, .92) 30%, rgba(18, 11, 24, 0));
   transition: opacity .5s, transform .5s;
 }
+.search-pill {
+  display: flex; align-items: center; gap: 10px; width: 100%; max-width: 420px; margin-bottom: 16px;
+  padding: 11px 14px; border-radius: 12px; background: rgba(36, 26, 44, .9); color: var(--dust); text-align: left;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.search-pill svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .genres {
   display: flex; gap: 18px; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--pad)) 14px; padding: 0 var(--pad);
   mask-image: linear-gradient(to right, transparent, #000 var(--pad), #000 85%, transparent);
@@ -104,6 +110,9 @@ canvas#viz { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100
 .tracks .a { color: var(--dust); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tracks .d { color: var(--dust); font-size: 13px; font-variant-numeric: tabular-nums; }
 .tracks li.current .t { color: var(--accent); }
+.tracks .group { padding: 16px 0 4px; }
+.tracks .group h3 { margin: 0; font: 700 20px/1.1 var(--display); letter-spacing: .3px; }
+.tracks .group p { margin: 2px 0 0; color: var(--dust); font-size: 13px; }
 .tracks .empty { color: var(--dust); padding: 18px 0; }
 .credit { color: var(--dust); font-size: 13px; margin: 14px 0 0; }
 .credit a, .spotify a { color: var(--paper); }

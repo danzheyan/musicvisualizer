@@ -1,6 +1,6 @@
 # Pulse
 
-A music visualizer for the browser, built for phones first. Tap play and it streams free music from [Audius](https://audius.co) and visualizes it. No sign-in, mic or uploads needed.
+A music visualizer for the browser, built for phones first. Search for a song, tap it, and the visuals react to it. No sign-in, mic or uploads needed.
 
 **Styles:** Bars, Radial, Waveform, Particles, Tunnel. Tap the style name, swipe sideways on the visuals, or press ← / →.
 The colors follow each track's album art.
@@ -9,7 +9,10 @@ The colors follow each track's album art.
 
 Tap the source name in the top-right corner to switch.
 
-- **Audius** (default): free full-length tracks, browsable by genre or by search. Plays right in the page, so the visuals react to the exact audio.
+- **Song search** (default): search any song or artist.
+  - **Popular songs** play as 30-second previews from Apple Music (iTunes Search API).
+  - **Full songs** come from [Audius](https://audius.co), a free catalog of independent artists. You can also browse it by genre.
+  Both play inside the page, so the visuals react to the exact audio. Full-length mainstream songs aren't possible here, because Spotify, Apple Music and YouTube encrypt their full tracks. Use the microphone for those.
 - **Microphone**: for Spotify, YouTube or anything else playing nearby. Spotify and YouTube don't let websites read their audio, so this is the way to visualize them.
 - **Browser tab** (desktop Chrome/Edge): pick a YouTube or Spotify Web Player tab and turn on "Share tab audio".
 - **Song on this device**: an MP3, M4A or WAV file.
@@ -47,4 +50,4 @@ As of 2026, Spotify's Development Mode requires the app owner to have Premium an
 
 ## Credits
 
-The fonts are Big Shoulders Display and Familjen Grotesk, both under the SIL Open Font License (see `fonts/`). Music comes from independent artists on Audius.
+The fonts are Big Shoulders Display and Familjen Grotesk, both under the SIL Open Font License (see `fonts/`). Previews come from Apple Music. Full songs come from independent artists on Audius.
