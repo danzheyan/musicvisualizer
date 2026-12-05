@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0a0814" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Visualizer" />
+  <title>Pulse — Music Visualizer</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon-192.png" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="viz"></canvas>
+
+  <!-- Now playing (Spotify) -->
+  <div id="nowPlaying" class="now-playing hidden">
+    <img id="npArt" alt="" />
+    <div class="np-text">
+      <div id="npTitle" class="np-title"></div>
+      <div id="npArtist" class="np-artist"></div>
+    </div>
+  </div>
+
+  <!-- Start screen -->
+  <section id="start" class="start">
+    <div class="card">
+      <h1>Pulse<span>.</span></h1>
+      <p class="sub">A music visualizer for your browser. Pick where the sound comes from.</p>
+
+      <div class="sources">
+        <button class="src" data-source="mic">
+          <span class="ico">🎤</span>
+          <span><b>Microphone</b><small>Works with anything playing out loud: Spotify, YouTube, a speaker, a live band. Best on phones.</small></span>
+        </button>
+        <button class="src" data-source="tab" id="tabBtn">
+          <span class="ico">🖥️</span>
+          <span><b>Browser tab audio</b><small>Desktop Chrome/Edge: pick the YouTube or Spotify Web Player tab and tick “Share tab audio”.</small></span>
+        </button>
+        <label class="src" data-source="file">
+          <span class="ico">📁</span>
+          <span><b>Audio file</b><small>Play an MP3/M4A/WAV from your device.</small></span>
+          <input type="file" id="fileInput" accept="audio/*" hidden />
+        </label>
+      </div>
+
+      <div class="spotify">
+        <div class="spotify-row">
+          <button id="spLogin" class="sp-btn">Connect Spotify</button>
+          <button id="spLogout" class="link hidden">Disconnect</button>
+        </div>
+        <small id="spStatus">Optional: shows the current track and themes colors from the album art.</small>
+        <details id="spSetup">
+          <summary>Spotify setup</summary>
+          <p>Create an app at developer.spotify.com/dashboard and add this exact Redirect URI:</p>
+          <code id="redirectUri"></code>
+          <input id="spClientId" placeholder="Paste your Spotify Client ID" autocomplete="off" spellcheck="false" />
+        </details>
+      </div>
+
+      <p id="error" class="error hidden"></p>
+    </div>
+  </section>
+
+  <!-- HUD -->
+  <div id="hud" class="hud hidden">
+    <div class="hud-row">
+      <button id="backBtn" title="Change source">⟵</button>
+      <button id="prevMode" title="Previous style">‹</button>
+      <span id="modeName" class="mode-name">Bars</span>
+      <button id="nextMode" title="Next style">›</button>
+      <button id="playPause" class="hidden" title="Play/Pause">❚❚</button>
+      <button id="fsBtn" title="Fullscreen">⛶</button>
+    </div>
+    <div class="hud-row">
+      <label class="slider">Sensitivity
+        <input id="sens" type="range" min="0.3" max="3" step="0.05" value="1" />
+      </label>
+      <label class="toggle"><input id="autoCycle" type="checkbox" /> Auto-switch</label>
+    </div>
+    <div id="level" class="level"><i></i></div>
+  </div>
+
+  <div id="hint" class="hint hidden">Tap to change style</div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
